@@ -1,8 +1,9 @@
-import type { AnyCircuitElement, PcbPlatedHole, PcbSmtPad } from "circuit-json"
+import type { AnyCircuitElement, PcbSmtPad } from "circuit-json"
 import Debug from "debug"
 import type { DsnPcb, Padstack } from "lib/dsn-pcb/types"
 import { parsePadstackName } from "lib/utils/get-padstack-name"
 import { applyToPoint } from "transformation-matrix"
+import { convertThruHolePadstackToPlatedHole } from "./convert-thru-hole-padstack-to-plated-hole"
 
 const debug = Debug("dsn-converter:convertPadstacksToSmtpads")
 
@@ -137,86 +138,28 @@ export function convertPadstacksToSmtPads(
 
         // ── Through-hole detection ──────────────────────────────────────────
         if (isThruHolePadstack(padstack)) {
-          const circleShape = padstack.shapes.find(
-            (s) => s.shapeType === "circle",
+          const thPolygon = padstack.shapes.find(
+            (s) => s.shapeType === "polygon",
           )
-          const pathShape = padstack.shapes.find((s) => s.shapeType === "path")
-
-          if (circleShape && circleShape.shapeType === "circle") {
-            const outerDiameter = circleShape.diameter / 1000
-
-            // Prefer explicit hole from parser, then name convention, then 60% estimate
-            const holeDiameter =
-              padstack.hole?.diameter !== undefined
-                ? padstack.hole.diameter / 1000
-                : parsedPadstackName?.shape === "circle"
-                  ? parsedPadstackName.holeDiameter
-                  : outerDiameter * 0.6
-
-            const platedHole: PcbPlatedHole = {
-              type: "pcb_plated_hole",
-              pcb_plated_hole_id: pcbPlatedHoleId,
-              ...commonIds,
-              shape: "circle",
-              x: circuitX,
-              y: circuitY,
-              outer_diameter: outerDiameter,
-              hole_diameter: holeDiameter,
-              layers: ["top", "bottom"],
-            }
-            elements.push(platedHole)
-            return
-          }
-
-          if (pathShape && pathShape.shapeType === "path") {
-            const [x1, y1, x2, y2] = pathShape.coordinates
-            const strokeWidth = pathShape.width / 1000
-            const endpointDist =
-              Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2) / 1000
-            const isHorizontal = Math.abs(x2 - x1) >= Math.abs(y2 - y1)
-
-            const major = endpointDist + strokeWidth
-            const minor = strokeWidth
-            const outerWidth = isHorizontal ? major : minor
-            const outerHeight = isHorizontal ? minor : major
-
-            let holeWidth: number
-            let holeHeight: number
-            if (padstack.hole?.width !== undefined) {
-              holeWidth = padstack.hole.width / 1000
-              holeHeight = (padstack.hole.height ?? padstack.hole.width) / 1000
-            } else {
-              const parsedNameMatchesOuterDimensions =
-                parsedPadstackName?.shape === "oval" &&
-                isApproximatelyEqual(parsedPadstackName.width, outerWidth) &&
-                isApproximatelyEqual(parsedPadstackName.height, outerHeight)
-
-              if (
-                parsedPadstackName?.shape === "oval" &&
-                !parsedNameMatchesOuterDimensions
-              ) {
-                holeWidth = parsedPadstackName.width
-                holeHeight = parsedPadstackName.height
-              } else {
-                holeWidth = outerWidth * 0.6
-                holeHeight = outerHeight * 0.6
-              }
-            }
-
-            const platedHole: PcbPlatedHole = {
-              type: "pcb_plated_hole",
-              pcb_plated_hole_id: pcbPlatedHoleId,
-              ...commonIds,
-              shape: "oval",
-              x: circuitX,
-              y: circuitY,
-              outer_width: outerWidth,
-              outer_height: outerHeight,
-              hole_width: holeWidth,
-              hole_height: holeHeight,
-              ccw_rotation: 0,
-              layers: ["top", "bottom"],
-            }
+          const platedHole = convertThruHolePadstackToPlatedHole({
+            padstack,
+            pcbPlatedHoleId,
+            pcbComponentId: commonIds.pcb_component_id,
+            pcbPortId: commonIds.pcb_port_id,
+            portHints: commonIds.port_hints,
+            circuitX,
+            circuitY,
+            parsedPadstackName: parsedPadstackName ?? null,
+            rectDimsFromPolygon:
+              thPolygon && thPolygon.shapeType === "polygon"
+                ? getRectangleDimensionsFromPolygon(thPolygon.coordinates)
+                : null,
+            polygonOutline:
+              thPolygon && thPolygon.shapeType === "polygon"
+                ? getPolygonPoints(thPolygon.coordinates, { x: 0, y: 0 })
+                : null,
+          })
+          if (platedHole) {
             elements.push(platedHole)
             return
           }
