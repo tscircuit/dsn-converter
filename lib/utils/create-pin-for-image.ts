@@ -1,21 +1,20 @@
-import type { PcbSmtPad } from "circuit-json"
-
-import type { PcbComponent, SourcePort } from "circuit-json"
+import type { PcbComponent, PcbSmtPad, SourcePort } from "circuit-json"
 import type { Pin } from "lib"
 import { type PadstackNameArgs, getPadstackName } from "./get-padstack-name"
 import { getPolygonSmtPadGeometry } from "./get-polygon-smt-pad-geometry"
+import { resolvePinNumber } from "./resolve-pin-number"
 
 export function createPinForImage({
   pad,
   pcbComponent,
   sourcePort,
+  defaultPinNumber = 1,
 }: {
   pad: PcbSmtPad
-  pcbComponent: PcbComponent
-  sourcePort: SourcePort | undefined
-}): Pin | undefined {
-  if (!sourcePort) return undefined
-
+  pcbComponent?: PcbComponent
+  sourcePort?: SourcePort
+  defaultPinNumber?: number | string
+}) {
   const isCircle = pad.shape === "circle"
   const isPolygon = pad.shape === "polygon"
   const polygonPadGeometry = isPolygon
@@ -38,9 +37,11 @@ export function createPinForImage({
     width = polygonPadGeometry?.widthUm
     height = polygonPadGeometry?.heightUm
     customDescriptor = `${polygonPadGeometry?.widthUm}x${polygonPadGeometry?.heightUm}_${polygonPadGeometry?.relativePointsUm.join("_")}`
-  } else {
+  } else if ("width" in pad && "height" in pad) {
     width = pad.width * 1000
     height = pad.height * 1000
+  } else {
+    return undefined
   }
 
   const padstackParams: PadstackNameArgs = {
@@ -55,12 +56,13 @@ export function createPinForImage({
   const padCenter = isPolygon
     ? polygonPadGeometry!.center
     : { x: pad.x, y: pad.y }
+  const componentCenter = pcbComponent?.center ?? { x: 0, y: 0 }
 
-  return {
+  const pin: Pin = {
     padstack_name: getPadstackName(padstackParams),
-    pin_number:
-      sourcePort.port_hints?.find((hint) => !Number.isNaN(Number(hint))) || 1,
-    x: (padCenter.x - pcbComponent.center.x) * 1000,
-    y: (padCenter.y - pcbComponent.center.y) * 1000,
+    pin_number: resolvePinNumber({ sourcePort, pad, defaultPinNumber }),
+    x: (padCenter.x - componentCenter.x) * 1000,
+    y: (padCenter.y - componentCenter.y) * 1000,
   }
+  return pin
 }
