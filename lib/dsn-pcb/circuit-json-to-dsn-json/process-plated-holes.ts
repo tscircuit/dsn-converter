@@ -1,14 +1,12 @@
 import { su } from "@tscircuit/soup-util"
-import type {
-  AnyCircuitElement,
-  SourceComponentBase,
-  SourcePort,
-} from "circuit-json"
+import type { AnyCircuitElement, SourceComponentBase } from "circuit-json"
 import {
   createCircularHoleRectangularPadstack,
   createCircularPadstack,
   createOvalPadstack,
 } from "lib/utils/create-padstack"
+import { findPlatedHolePinNumber } from "lib/utils/find-plated-hole-pin-number"
+import { formatDsnRefdes } from "lib/utils/format-dsn-refdes"
 import { getComponentValue } from "lib/utils/get-component-value"
 import { getFootprintName } from "lib/utils/get-footprint-name"
 import { getPadstackName } from "lib/utils/get-padstack-name"
@@ -23,12 +21,8 @@ export function processPlatedHoles(
   pcb: DsnPcb,
   numLayers = 2,
 ) {
-  /**
-   * Helpers
-   */
   const processedPadstacks = new Set<string>()
 
-  /** Guarantee that a padstack for the given plated-hole exists, return its name */
   function ensurePadstack(hole: any): string {
     switch (hole.shape) {
       case "circle": {
@@ -90,7 +84,6 @@ export function processPlatedHoles(
     }
   }
 
-  /** Find or create an Image definition for the given footprint */
   function ensureImage(name: string): Image {
     let image = pcb.library.images.find((img) => img.name === name)
     if (!image) {
@@ -100,7 +93,6 @@ export function processPlatedHoles(
     return image
   }
 
-  /** Returns a generator that yields the next unique pin number for the image */
   function createNextPinNumberGenerator(image: Image) {
     let current =
       image.pins.reduce((max, p) => {
@@ -114,18 +106,10 @@ export function processPlatedHoles(
     return () => current++
   }
 
-  function findNumericHint(port?: SourcePort): number | undefined {
-    const hint = port?.port_hints?.find((h) => !Number.isNaN(Number(h)))
-    return hint !== undefined ? Number(hint) : undefined
-  }
-
-  /**
-   * MAIN
-   */
-
   const componentsByFootprint = new Map<
     string,
     Array<{
+      pcbComponentId: string
       componentName: string
       coordinates: { x: number; y: number }
       rotation: number
@@ -147,15 +131,13 @@ export function processPlatedHoles(
       .source_component.list()
       .find((e) => e.source_component_id === pcbComponent.source_component_id)
 
-    const footprintName = getFootprintName(sourceComponent!, pcbComponent!)
+    const footprintName = getFootprintName(sourceComponent, pcbComponent)
     const image = ensureImage(footprintName)
     const nextPinNumber = createNextPinNumberGenerator(image)
 
-    // Create/update pins for every plated hole
     for (const hole of pcb_plated_holes) {
       const padstackName = ensurePadstack(hole)
 
-      // Resolve sourcePort (if any)
       const pcbPort = hole.pcb_port_id
         ? su(circuitElements)
             .pcb_port.list()
@@ -167,7 +149,8 @@ export function processPlatedHoles(
             .find((e) => e.source_port_id === pcbPort.source_port_id)
         : undefined
 
-      const pinNumber = findNumericHint(sourcePort) ?? nextPinNumber()
+      const pinNumber =
+        findPlatedHolePinNumber({ port: sourcePort, hole }) ?? nextPinNumber()
 
       const pin: Pin = {
         padstack_name: padstackName,
@@ -176,7 +159,6 @@ export function processPlatedHoles(
         y: (Number(hole.y.toFixed(3)) - pcbComponent.center.y) * 1000,
       }
 
-      // Avoid duplicates
       const duplicate = image.pins.some(
         (p) =>
           p.x === pin.x &&
@@ -186,13 +168,14 @@ export function processPlatedHoles(
       if (!duplicate) image.pins.push(pin)
     }
 
-    // Record components that ONLY have plated holes (no SMT pads) for placement later
     if (pcb_smtpads.length === 0) {
       const key = footprintName
       if (!componentsByFootprint.has(key)) componentsByFootprint.set(key, [])
 
       componentsByFootprint.get(key)!.push({
-        componentName: sourceComponent?.name || "Unknown",
+        pcbComponentId: pcb_component_id,
+        componentName:
+          sourceComponent?.name || pcbComponent.pcb_component_id || "Unknown",
         coordinates: applyToPoint(transformMmToUm, pcbComponent.center),
         rotation: pcbComponent.rotation || 0,
         value: getComponentValue(sourceComponent),
@@ -201,18 +184,29 @@ export function processPlatedHoles(
     }
   }
 
-  // Emit placement data for plated-hole-only footprints
   for (const [footprint, comps] of componentsByFootprint) {
-    pcb.placement.components.push({
-      name: footprint,
-      places: comps.map((c) => ({
-        refdes: `${c.componentName}_${c.sourceComponent?.source_component_id}`,
-        x: c.coordinates.x,
-        y: c.coordinates.y,
-        side: "front" as const,
-        rotation: c.rotation % 90,
-        PN: c.value,
-      })),
-    })
+    const places = comps.map((c) => ({
+      refdes: formatDsnRefdes({
+        componentName: c.componentName,
+        sourceComponentId: c.sourceComponent?.source_component_id,
+        pcbComponentId: c.pcbComponentId,
+      }),
+      x: c.coordinates.x,
+      y: c.coordinates.y,
+      side: "front" as const,
+      rotation: c.rotation % 90,
+      PN: c.value,
+    }))
+    const existingPlacement = pcb.placement.components.find(
+      (comp) => comp.name === footprint,
+    )
+    if (existingPlacement) {
+      existingPlacement.places.push(...places)
+    } else {
+      pcb.placement.components.push({
+        name: footprint,
+        places,
+      })
+    }
   }
 }

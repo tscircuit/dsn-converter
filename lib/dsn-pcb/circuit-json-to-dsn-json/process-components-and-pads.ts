@@ -1,11 +1,8 @@
 import { su } from "@tscircuit/soup-util"
-import type {
-  AnyCircuitElement,
-  PcbComponent,
-  SourceComponentBase,
-} from "circuit-json"
+import type { AnyCircuitElement, SourceComponentBase } from "circuit-json"
 import { createAndAddPadstackFromPcbSmtPad } from "lib/utils/create-and-add-padstack-for-pcb-smtpad"
 import { createPinForImage } from "lib/utils/create-pin-for-image"
+import { formatDsnRefdes } from "lib/utils/format-dsn-refdes"
 import { getComponentValue } from "lib/utils/get-component-value"
 import { getFootprintName } from "lib/utils/get-footprint-name"
 import { applyToPoint, scale } from "transformation-matrix"
@@ -22,6 +19,10 @@ export function processComponentsAndPads(
   const componentsByFootprint = new Map<
     string,
     Array<{
+      pcbComponentId: string
+      pcbComponent: NonNullable<
+        ReturnType<ReturnType<typeof su>["pcb_component"]["list"]>[number]
+      >
       componentName: string
       coordinates: { x: number; y: number }
       rotation: number
@@ -38,15 +39,18 @@ export function processComponentsAndPads(
     const pcbComponent = su(circuitElements)
       .pcb_component.list()
       .find((e) => e.pcb_component_id === pcb_component_id)
+    if (!pcbComponent) continue
+
     const sourceComponent = su(circuitElements)
       .source_component.list()
-      .find((e) => e.source_component_id === pcbComponent?.source_component_id)
+      .find((e) => e.source_component_id === pcbComponent.source_component_id)
 
-    const footprintName = getFootprintName(sourceComponent!, pcbComponent!)
-    const componentName = sourceComponent?.name || "Unknown"
+    const footprintName = getFootprintName(sourceComponent, pcbComponent)
+    const componentName =
+      sourceComponent?.name || pcbComponent.pcb_component_id || "Unknown"
     const circuitSpaceCoordinates = applyToPoint(
       transformMmToUm,
-      pcbComponent!.center,
+      pcbComponent.center,
     )
 
     if (!componentsByFootprint.has(footprintName)) {
@@ -54,9 +58,11 @@ export function processComponentsAndPads(
     }
 
     componentsByFootprint.get(footprintName)?.push({
+      pcbComponentId: pcb_component_id,
+      pcbComponent,
       componentName,
       coordinates: circuitSpaceCoordinates,
-      rotation: pcbComponent?.rotation || 0,
+      rotation: pcbComponent.rotation || 0,
       value: getComponentValue(sourceComponent),
       sourceComponent,
     })
@@ -64,19 +70,10 @@ export function processComponentsAndPads(
 
   // Second pass: Process each footprint group
   for (const [footprintName, components] of componentsByFootprint) {
-    // All are having the same footprint so getting the first one
     const firstComponent = components[0]
-    const componentGroup = componentGroups.find((group) => {
-      const pcbComponent = circuitElements.find(
-        (e) =>
-          e.type === "pcb_component" &&
-          e.source_component_id ===
-            firstComponent.sourceComponent?.source_component_id,
-      ) as PcbComponent
-      return (
-        pcbComponent && group.pcb_component_id === pcbComponent.pcb_component_id
-      )
-    })
+    const componentGroup = componentGroups.find(
+      (group) => group.pcb_component_id === firstComponent.pcbComponentId,
+    )
 
     if (!componentGroup) continue
 
@@ -94,15 +91,7 @@ export function processComponentsAndPads(
       name: footprintName,
       outlines: [],
       pins: componentGroup.pcb_smtpads
-        .map((pad) => {
-          const pcbComponent = circuitElements.find(
-            (e) =>
-              e.type === "pcb_component" &&
-              e.source_component_id ===
-                firstComponent.sourceComponent?.source_component_id,
-          ) as PcbComponent
-
-          // Find the corresponding pcb_port and its source_port
+        .map((pad, index) => {
           const pcbPort = su(circuitElements)
             .pcb_port.list()
             .find((e) => e.pcb_port_id === pad.pcb_port_id)
@@ -112,8 +101,9 @@ export function processComponentsAndPads(
 
           return createPinForImage({
             pad,
-            pcbComponent,
+            pcbComponent: firstComponent.pcbComponent,
             sourcePort,
+            defaultPinNumber: index + 1,
           })
         })
         .filter((pin): pin is Pin => pin !== undefined),
@@ -124,7 +114,11 @@ export function processComponentsAndPads(
     const componentEntry = {
       name: footprintName,
       places: components.map((component) => ({
-        refdes: `${component.componentName}_${component.sourceComponent?.source_component_id}`,
+        refdes: formatDsnRefdes({
+          componentName: component.componentName,
+          sourceComponentId: component.sourceComponent?.source_component_id,
+          pcbComponentId: component.pcbComponentId,
+        }),
         x: component.coordinates.x,
         y: component.coordinates.y,
         side: "front" as const,
