@@ -1,5 +1,6 @@
 import type {
   AnyCircuitElement,
+  LayerRef,
   PcbTrace,
   PcbTraceRoutePointWire,
   SourceTrace,
@@ -45,7 +46,13 @@ export const convertWiringPathToPcbTraces = ({
       width: fromSessionSpace
         ? wire.path!.width / 10000 // session space to circuit space
         : wire.path!.width / 1000, // dsn space to circuit space
-      layer: wire.path!.layer.includes("F.") ? "top" : "bottom",
+      layer: (wire.path!.layer.includes("F.") || wire.path!.layer === "top"
+        ? "top"
+        : /^In(\d+)/i.test(wire.path!.layer)
+          ? `inner${wire.path!.layer.match(/^In(\d+)/i)![1]}`
+          : /^inner\d+$/i.test(wire.path!.layer)
+            ? wire.path!.layer.toLowerCase()
+            : "bottom") as LayerRef,
     }))
 
     const pcbTrace: PcbTrace = {

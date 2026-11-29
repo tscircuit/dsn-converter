@@ -18,8 +18,10 @@ export function convertWiresToPcbTraces(
   transformUmToMm: Matrix,
   fromSessionSpace?: boolean,
 ): AnyCircuitElement[] {
+  type DsnNetName = string
   const tracesAndVias: AnyCircuitElement[] = []
   const processedNets = new Set<string>()
+  const wireCountByNet = new Map<DsnNetName, number>()
 
   wiring.wires?.forEach((wire) => {
     debug("WIRE\n----\n", wire)
@@ -57,14 +59,20 @@ export function convertWiresToPcbTraces(
     }
 
     if ("path" in wire) {
-      tracesAndVias.push(
-        ...convertWiringPathToPcbTraces({
-          wire,
-          transformUmToMm,
-          netName,
-          fromSessionSpace,
-        }),
-      )
+      const segmentIndex = wireCountByNet.get(netName) ?? 0
+      wireCountByNet.set(netName, segmentIndex + 1)
+      for (const element of convertWiringPathToPcbTraces({
+        wire,
+        transformUmToMm,
+        netName,
+        fromSessionSpace,
+      })) {
+        if (element.type === "pcb_trace" && segmentIndex > 0) {
+          element.pcb_trace_id = `${element.pcb_trace_id}_${segmentIndex}`
+        }
+        if (element.type === "source_trace" && segmentIndex > 0) continue
+        tracesAndVias.push(element)
+      }
       return
     }
   })
