@@ -31,6 +31,26 @@ export function convertCircuitJsonToDsnJson(
   const layerNames = generateLayerNames(numLayers)
   const defaultViaName = getViaPadstackName(numLayers, 600, 300)
 
+  const boardOutline =
+    pcbBoard && "outline" in pcbBoard && Array.isArray(pcbBoard.outline)
+      ? pcbBoard.outline
+      : undefined
+  const outlineCoordinates =
+    boardOutline && boardOutline.length >= 3
+      ? boardOutline.flatMap((point) => [point.x * 1000, point.y * 1000])
+      : undefined
+  if (outlineCoordinates && boardOutline) {
+    const firstPoint = boardOutline[0]
+    const lastPoint = boardOutline[boardOutline.length - 1]
+    if (
+      firstPoint &&
+      lastPoint &&
+      (firstPoint.x !== lastPoint.x || firstPoint.y !== lastPoint.y)
+    ) {
+      outlineCoordinates.push(firstPoint.x * 1000, firstPoint.y * 1000)
+    }
+  }
+
   const pcb: DsnPcb = {
     is_dsn_pcb: true,
     filename: "",
@@ -51,7 +71,7 @@ export function convertCircuitJsonToDsnJson(
         path: {
           layer: "pcb",
           width: 0,
-          coordinates: calculateBoardBoundary(pcbBoard),
+          coordinates: outlineCoordinates ?? calculateBoardBoundary(pcbBoard),
         },
       },
       via: defaultViaName,
