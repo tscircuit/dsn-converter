@@ -34,18 +34,27 @@ test("basic-via-pcb-layer-change", async () => {
     </board>,
   )
 
-  const circuitJsonBefore =
-    (await circuit.getCircuitJson()) as AnyCircuitElement[]
+  await circuit.renderUntilSettled()
+
+  const circuitJsonBefore = circuit.getCircuitJson() as AnyCircuitElement[]
 
   const dsnFile = convertCircuitJsonToDsnString(circuitJsonBefore)
 
   const dsnJson = parseDsnToDsnJson(dsnFile) as DsnPcb
 
-  // console.log("DSN JSON\n--------\n", dsnJson)
-
   const circuitJsonAfter = convertDsnPcbToCircuitJson(dsnJson)
 
-  const svgBefore = convertCircuitJsonToPcbSvg(circuitJsonBefore)
+  // DSN represents board, copper pads/holes, traces, and vias (not silkscreen)
+  const dsnRepresentedTypes = new Set([
+    "pcb_board",
+    "pcb_smtpad",
+    "pcb_plated_hole",
+    "pcb_trace",
+    "pcb_via",
+  ])
+  const svgBefore = convertCircuitJsonToPcbSvg(
+    circuitJsonBefore.filter((el) => dsnRepresentedTypes.has(el.type)),
+  )
   const svgAfter = convertCircuitJsonToPcbSvg(circuitJsonAfter)
 
   writeDebugFile("circuit.before.svg", svgBefore)
@@ -62,15 +71,28 @@ test("basic-via-pcb-layer-change", async () => {
   const beforeSmtPads = su(circuitJsonBefore).pcb_smtpad.list()
   const afterSmtPads = su(circuitJsonAfter).pcb_smtpad.list()
 
-  // console.log("BEFORE\n-------\n", beforeSmtPads)
-  // console.log("AFTER\n-------\n", afterSmtPads)
-
   expect(
     afterSmtPads.map((p) => p.layer).filter((l) => l === "bottom"),
   ).toHaveLength(
     beforeSmtPads.map((p) => p.layer).filter((l) => l === "bottom").length,
   )
 
-  //
-  // expect(looksSameResult.equal).toBe(true)
+  const beforeVias = su(circuitJsonBefore).pcb_via.list()
+  const afterVias = su(circuitJsonAfter).pcb_via.list()
+  expect(beforeVias.length).toBeGreaterThan(0)
+  expect(afterVias).toHaveLength(beforeVias.length)
+  expect(afterVias[0].x).toBeCloseTo(beforeVias[0].x, 3)
+  expect(afterVias[0].y).toBeCloseTo(beforeVias[0].y, 3)
+  expect(afterVias[0].layers).toEqual(["top", "bottom"])
+
+  const afterTraces = su(circuitJsonAfter).pcb_trace.list()
+  const afterTraceLayers = new Set(
+    afterTraces.flatMap((t) =>
+      t.route.filter((pt) => pt.route_type === "wire").map((pt) => pt.layer),
+    ),
+  )
+  expect(afterTraceLayers.has("top")).toBe(true)
+  expect(afterTraceLayers.has("bottom")).toBe(true)
+
+  expect(looksSameResult.equal).toBe(true)
 })
