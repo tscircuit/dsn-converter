@@ -1,43 +1,34 @@
 import type { AnyCircuitElement, PcbPlatedHole, PcbSmtPad } from "circuit-json"
 import Debug from "debug"
-import type { DsnPcb, Padstack } from "lib/dsn-pcb/types"
+import type { DsnPcb } from "lib/dsn-pcb/types"
 import { parsePadstackName } from "lib/utils/get-padstack-name"
+import {
+  isApproximatelyEqualAngle,
+  isBackSide,
+  isThruHolePadstack,
+  normalizeRotationDeg,
+  resolvePadstackLayerForSide,
+  transformDsnLocalOffsetToBoardOffset,
+} from "lib/utils/transform-dsn-placement"
 import { applyToPoint } from "transformation-matrix"
 
 const debug = Debug("dsn-converter:convertPadstacksToSmtpads")
 
-// Layer name sets for front and back copper — covers KiCad (F.Cu/B.Cu) and
-// Freerouting/other tools (Top/Bottom)
-const FRONT_COPPER = new Set(["F.Cu", "Top", "F_Cu"])
-const BACK_COPPER = new Set(["B.Cu", "Bottom", "B_Cu"])
-
-function isThruHolePadstack(padstack: Padstack): boolean {
-  const layers = padstack.shapes.map((s) => s.layer)
-  return (
-    layers.some((l) => FRONT_COPPER.has(l)) &&
-    layers.some((l) => BACK_COPPER.has(l))
-  )
-}
-
-function getLayerFromPadstack(
-  padstack: DsnPcb["library"]["padstacks"][number],
-) {
-  return padstack.shapes[0].layer.includes("B.") ||
-    padstack.shapes[0].layer === "Bottom"
-    ? "bottom"
-    : "top"
-}
-
 function getPolygonPoints(
   coordinates: number[],
   center: { x: number; y: number },
+  place: { side?: string; rotation?: number },
 ) {
   const points: Array<{ x: number; y: number }> = []
 
   for (let i = 0; i < coordinates.length; i += 2) {
+    const offset = transformDsnLocalOffsetToBoardOffset(
+      { x: coordinates[i], y: coordinates[i + 1] },
+      place,
+    )
     const point = {
-      x: center.x + coordinates[i] / 1000,
-      y: center.y + coordinates[i + 1] / 1000,
+      x: center.x + offset.x / 1000,
+      y: center.y + offset.y / 1000,
     }
 
     const firstPoint = points[0]
@@ -50,6 +41,10 @@ function getPolygonPoints(
     if (!isClosingPoint) {
       points.push(point)
     }
+  }
+
+  if (isBackSide(place.side)) {
+    points.reverse()
   }
 
   return points
@@ -109,6 +104,14 @@ export function convertPadstacksToSmtPads(
     placementComponent.places.forEach((place) => {
       debug("processing place...", { place })
       const { x: compX, y: compY, side } = place
+      const normalizedRotation = normalizeRotationDeg(place.rotation ?? 0)
+      const isQuarterTurn =
+        isApproximatelyEqualAngle(normalizedRotation, 90) ||
+        isApproximatelyEqualAngle(normalizedRotation, 270)
+      const isAxisAlignedRotation =
+        isQuarterTurn ||
+        isApproximatelyEqualAngle(normalizedRotation, 0) ||
+        isApproximatelyEqualAngle(normalizedRotation, 180)
 
       image.pins.forEach((pin) => {
         const padstack = padstacks.find((p) => p.name === pin.padstack_name)
@@ -119,11 +122,16 @@ export function convertPadstacksToSmtPads(
           return
         }
 
+        const rotatedPinOffset = transformDsnLocalOffsetToBoardOffset(
+          { x: pin.x, y: pin.y },
+          place,
+        )
+
         const { x: circuitX, y: circuitY } = applyToPoint(
           dsnToCircuitJsonTransform,
           {
-            x: (compX || 0) + pin.x,
-            y: (compY || 0) + pin.y,
+            x: (compX || 0) + rotatedPinOffset.x,
+            y: (compY || 0) + rotatedPinOffset.y,
           },
         )
 
@@ -210,11 +218,11 @@ export function convertPadstacksToSmtPads(
               shape: "oval",
               x: circuitX,
               y: circuitY,
-              outer_width: outerWidth,
-              outer_height: outerHeight,
-              hole_width: holeWidth,
-              hole_height: holeHeight,
-              ccw_rotation: 0,
+              outer_width: isQuarterTurn ? outerHeight : outerWidth,
+              outer_height: isQuarterTurn ? outerWidth : outerHeight,
+              hole_width: isQuarterTurn ? holeHeight : holeWidth,
+              hole_height: isQuarterTurn ? holeWidth : holeHeight,
+              ccw_rotation: isAxisAlignedRotation ? 0 : normalizedRotation,
               layers: ["top", "bottom"],
             }
             elements.push(platedHole)
@@ -282,31 +290,53 @@ export function convertPadstacksToSmtPads(
         const shouldImportPolygonAsRect =
           !!polygonShape && !!rectangleDimensionsFromPolygon
 
+        const layer = resolvePadstackLayerForSide(padstack, side)
+
         if (polygonShape && !shouldImportPolygonAsRect) {
-          const layer = getLayerFromPadstack(padstack)
           pcbPad = {
             type: "pcb_smtpad",
             pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
             ...commonIds,
             shape: "polygon",
-            points: getPolygonPoints(polygonShape.coordinates, {
-              x: circuitX,
-              y: circuitY,
-            }),
+            points: getPolygonPoints(
+              polygonShape.coordinates,
+              {
+                x: circuitX,
+                y: circuitY,
+              },
+              place,
+            ),
             layer,
           }
         } else if (rectShape || pathShape || shouldImportPolygonAsRect) {
-          const layer = getLayerFromPadstack(padstack)
-          pcbPad = {
-            type: "pcb_smtpad",
-            pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
-            ...commonIds,
-            shape: "rect",
-            x: circuitX,
-            y: circuitY,
-            width: rectangleDimensionsFromPolygon?.width ?? width,
-            height: rectangleDimensionsFromPolygon?.height ?? height,
-            layer,
+          const baseWidth = rectangleDimensionsFromPolygon?.width ?? width
+          const baseHeight = rectangleDimensionsFromPolygon?.height ?? height
+
+          if (isAxisAlignedRotation) {
+            pcbPad = {
+              type: "pcb_smtpad",
+              pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
+              ...commonIds,
+              shape: "rect",
+              x: circuitX,
+              y: circuitY,
+              width: isQuarterTurn ? baseHeight : baseWidth,
+              height: isQuarterTurn ? baseWidth : baseHeight,
+              layer,
+            }
+          } else {
+            pcbPad = {
+              type: "pcb_smtpad",
+              pcb_smtpad_id: `pcb_smtpad_${componentId}_${place.refdes}_${Number(pin.pin_number) - 1}`,
+              ...commonIds,
+              shape: "rotated_rect",
+              x: circuitX,
+              y: circuitY,
+              width: baseWidth,
+              height: baseHeight,
+              ccw_rotation: normalizedRotation,
+              layer,
+            }
           }
         } else {
           pcbPad = {
@@ -317,7 +347,7 @@ export function convertPadstacksToSmtPads(
             x: circuitX,
             y: circuitY,
             radius: circleShape!.diameter / 2 / 1000,
-            layer: side === "front" ? "top" : "bottom",
+            layer,
           }
         }
 
