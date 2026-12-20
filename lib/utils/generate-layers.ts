@@ -3,8 +3,17 @@
  * e.g. 4 → ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
  */
 export function generateLayerNames(numLayers: number): string[] {
+  if (!Number.isFinite(numLayers) || numLayers < 1) {
+    return []
+  }
+
+  const count = Math.floor(numLayers)
+  if (count === 1) {
+    return ["F.Cu"]
+  }
+
   const names: string[] = ["F.Cu"]
-  for (let i = 1; i < numLayers - 1; i++) {
+  for (let i = 1; i < count - 1; i++) {
     names.push(`In${i}.Cu`)
   }
   names.push("B.Cu")
@@ -24,6 +33,11 @@ export function getViaPadstackName(
 }
 
 export function generateLayers(numLayers: number) {
+  if (!Number.isFinite(numLayers) || numLayers < 1) {
+    return []
+  }
+
+  const count = Math.floor(numLayers)
   const layers = []
 
   // Always add F.Cu as the first layer (index 0)
@@ -35,8 +49,12 @@ export function generateLayers(numLayers: number) {
     },
   })
 
+  if (count === 1) {
+    return layers
+  }
+
   // Add inner layers (In1.Cu, In2.Cu, etc.)
-  for (let i = 1; i < numLayers - 1; i++) {
+  for (let i = 1; i < count - 1; i++) {
     layers.push({
       name: `In${i}.Cu`,
       type: "signal" as const,
@@ -46,12 +64,12 @@ export function generateLayers(numLayers: number) {
     })
   }
 
-  // Always add B.Cu as the last layer (index numLayers - 1)
+  // Always add B.Cu as the last layer (index count - 1)
   layers.push({
     name: "B.Cu",
     type: "signal" as const,
     property: {
-      index: numLayers - 1,
+      index: count - 1,
     },
   })
 

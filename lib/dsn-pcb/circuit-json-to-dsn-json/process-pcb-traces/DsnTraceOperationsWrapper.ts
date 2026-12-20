@@ -13,12 +13,21 @@ export interface DsnTraceOperationsWrapper {
  *
  * Please add more methods to this as you need them!
  */
+const getNextAvailableNetId = (nets: Array<{ name: string }>): string => {
+  const existingNames = new Set(nets.map((net) => net.name))
+  let nextIndex = nets.length + 1
+  while (existingNames.has(`Net-${nextIndex}`)) {
+    nextIndex++
+  }
+  return `Net-${nextIndex}`
+}
+
 export const getDsnTraceOperationsWrapper = (
   dsnObj: DsnPcb | DsnSession,
 ): DsnTraceOperationsWrapper => {
   if (dsnObj.is_dsn_pcb) {
     return {
-      getNextNetId: () => `Net-${dsnObj.network.nets.length + 1}`,
+      getNextNetId: () => getNextAvailableNetId(dsnObj.network.nets),
       addWire: (wire: Wire) => {
         dsnObj.wiring.wires.push(wire as any)
       },
@@ -29,7 +38,7 @@ export const getDsnTraceOperationsWrapper = (
 
   if (dsnObj.is_dsn_session) {
     return {
-      getNextNetId: () => `Net-${dsnObj.routes.network_out.nets.length + 1}`,
+      getNextNetId: () => getNextAvailableNetId(dsnObj.routes.network_out.nets),
       getLibrary: () => dsnObj.routes.library_out!,
       getStructure: () => null,
       addWire: (wire: Wire) => {
