@@ -1,4 +1,3 @@
-import { su } from "@tscircuit/soup-util"
 import type { AnyCircuitElement, SourceTrace } from "circuit-json"
 import type { DsnPcb } from "../types"
 
@@ -11,6 +10,27 @@ export function processNets(circuitElements: AnyCircuitElement[], pcb: DsnPcb) {
     }
   }
 
+  // Index pcb_ports and source_ports once so the pad loop below stays O(N)
+  // instead of re-scanning circuitElements for every pad.
+  const pcbPortById = new Map<
+    string,
+    Extract<AnyCircuitElement, { type: "pcb_port" }>
+  >()
+  const sourcePortById = new Map<
+    string,
+    Extract<AnyCircuitElement, { type: "source_port" }>
+  >()
+  for (const element of circuitElements) {
+    if (element.type === "pcb_port" && !pcbPortById.has(element.pcb_port_id)) {
+      pcbPortById.set(element.pcb_port_id, element)
+    } else if (
+      element.type === "source_port" &&
+      !sourcePortById.has(element.source_port_id)
+    ) {
+      sourcePortById.set(element.source_port_id, element)
+    }
+  }
+
   const padsBySourcePortId = new Map()
 
   for (const element of circuitElements) {
@@ -18,14 +38,10 @@ export function processNets(circuitElements: AnyCircuitElement[], pcb: DsnPcb) {
       (element.type === "pcb_smtpad" || element.type === "pcb_plated_hole") &&
       element.pcb_port_id
     ) {
-      const pcbPort = su(circuitElements)
-        .pcb_port.list()
-        .find((e) => e.pcb_port_id === element.pcb_port_id)
+      const pcbPort = pcbPortById.get(element.pcb_port_id)
 
       if (pcbPort && "source_port_id" in pcbPort) {
-        const sourcePort = su(circuitElements)
-          .source_port.list()
-          .find((e) => e.source_port_id === pcbPort.source_port_id)
+        const sourcePort = sourcePortById.get(pcbPort.source_port_id)
 
         if (sourcePort && "source_component_id" in sourcePort) {
           const componentName =
@@ -44,7 +60,7 @@ export function processNets(circuitElements: AnyCircuitElement[], pcb: DsnPcb) {
     }
   }
 
-  const netMap = new Map()
+  const netMap = new Map<string, Set<string>>()
   const netTraceWidthMap = new Map<string, number>()
 
   for (const element of circuitElements) {
@@ -81,59 +97,118 @@ export function processNets(circuitElements: AnyCircuitElement[], pcb: DsnPcb) {
     }
   }
 
-  // Only add unconnected nets for pads that aren't part of any existing net
-  for (const [sourcePortId, padInfo] of padsBySourcePortId) {
-    let isConnected = false
-    const padIdentifier = `${padInfo.componentName}-${padInfo.pinNumber.replace("pin", "")}`
-    for (const [_, connectedPads] of netMap.entries()) {
-      if (
-        Array.from(connectedPads).some(
-          (pad: unknown) =>
-            pad?.toString() === padIdentifier ||
-            pad?.toString() === `${padInfo.componentName}-${padInfo.pinNumber}`,
-        )
-      ) {
-        isConnected = true
-        break
+  // Index source traces by net and port once so the unconnected-pad and
+  // source-net loops don't filter circuitElements per pad/net.
+  const sourceTracesByNetId = new Map<string, SourceTrace[]>()
+  const sourceNetIdsByPortId = new Map<string, Set<string>>()
+  const firstTraceThicknessByNetAndPort = new Map<string, number>()
+
+  for (const element of circuitElements) {
+    if (element.type !== "source_trace") continue
+
+    const netIds = element.connected_source_net_ids ?? []
+    const portIds = element.connected_source_port_ids ?? []
+
+    for (const netId of new Set(netIds)) {
+      const traces = sourceTracesByNetId.get(netId)
+      if (traces) {
+        traces.push(element)
+      } else {
+        sourceTracesByNetId.set(netId, [element])
       }
     }
 
+    if (netIds.length === 0 || portIds.length === 0) continue
+
+    const traceWidthMicrons =
+      "min_trace_thickness" in element && element.min_trace_thickness
+        ? element.min_trace_thickness * 1000
+        : undefined
+    const uniqueNetIds = new Set(netIds)
+    for (const portId of new Set(portIds)) {
+      let portNetIds = sourceNetIdsByPortId.get(portId)
+      if (!portNetIds) {
+        portNetIds = new Set()
+        sourceNetIdsByPortId.set(portId, portNetIds)
+      }
+      for (const netId of uniqueNetIds) {
+        portNetIds.add(netId)
+        if (traceWidthMicrons !== undefined) {
+          const key = `${netId}\0${portId}`
+          if (!firstTraceThicknessByNetAndPort.has(key)) {
+            firstTraceThicknessByNetAndPort.set(key, traceWidthMicrons)
+          }
+        }
+      }
+    }
+  }
+
+  // Preserve circuitElements order for picking the first matching source_net
+  const sourceNetsById = new Map<string, { name: string; index: number }>()
+  let sourceNetIndex = 0
+  for (const element of circuitElements) {
+    if (element.type !== "source_net") continue
+    if (!sourceNetsById.has(element.source_net_id)) {
+      sourceNetsById.set(element.source_net_id, {
+        name: element.name,
+        index: sourceNetIndex,
+      })
+    }
+    sourceNetIndex++
+  }
+
+  const connectedPadIdentifiers = new Set<string>()
+  for (const connectedPads of netMap.values()) {
+    for (const pad of connectedPads) {
+      connectedPadIdentifiers.add(String(pad))
+    }
+  }
+
+  // Only add unconnected nets for pads that aren't part of any existing net
+  for (const [sourcePortId, padInfo] of padsBySourcePortId) {
+    const rawPadIdentifier = `${padInfo.componentName}-${padInfo.pinNumber}`
+    const padIdentifier = `${padInfo.componentName}-${padInfo.pinNumber.replace("pin", "")}`
+    const isConnected =
+      connectedPadIdentifiers.has(padIdentifier) ||
+      connectedPadIdentifiers.has(rawPadIdentifier)
+
     // Check if the pad is connected to any source net (GND, VCC)
     let isInSourceNet = false
-    for (const element of circuitElements) {
-      if (element.type === "source_net") {
-        const connectedTraces = circuitElements.filter(
-          (e) =>
-            e.type === "source_trace" &&
-            e.connected_source_net_ids?.includes(element.source_net_id) &&
-            e.connected_source_port_ids?.includes(sourcePortId),
+    const connectedNetIds = sourceNetIdsByPortId.get(sourcePortId)
+    if (connectedNetIds) {
+      let matchedSourceNet:
+        | { name: string; netId: string; index: number }
+        | undefined
+      for (const netId of connectedNetIds) {
+        const sourceNet = sourceNetsById.get(netId)
+        if (
+          sourceNet &&
+          (!matchedSourceNet || sourceNet.index < matchedSourceNet.index)
+        ) {
+          matchedSourceNet = { ...sourceNet, netId }
+        }
+      }
+
+      if (matchedSourceNet) {
+        isInSourceNet = true
+
+        // Store trace width if specified in any of the connected traces
+        const traceWidthMicrons = firstTraceThicknessByNetAndPort.get(
+          `${matchedSourceNet.netId}\0${sourcePortId}`,
         )
-        if (connectedTraces.length > 0) {
-          isInSourceNet = true
-
-          // Store trace width if specified in any of the connected traces
-          for (const trace of connectedTraces) {
-            if ("min_trace_thickness" in trace && trace.min_trace_thickness) {
-              const traceWidthMicrons = trace.min_trace_thickness * 1000
-              netTraceWidthMap.set(
-                `${element.name}_${element.source_net_id}`,
-                traceWidthMicrons,
-              )
-              break
-            }
-          }
-
-          break
+        if (traceWidthMicrons !== undefined) {
+          netTraceWidthMap.set(
+            `${matchedSourceNet.name}_${matchedSourceNet.netId}`,
+            traceWidthMicrons,
+          )
         }
       }
     }
 
     if (!isConnected && !isInSourceNet) {
       const unconnectedNetName = `unconnected-(${padInfo.componentName}-Pad${padInfo.pinNumber.replace("pin", "")})`
-      netMap.set(
-        unconnectedNetName,
-        new Set([`${padInfo.componentName}-${padInfo.pinNumber}`]),
-      )
+      netMap.set(unconnectedNetName, new Set([rawPadIdentifier]))
+      connectedPadIdentifiers.add(rawPadIdentifier)
     }
   }
 
@@ -145,11 +220,8 @@ export function processNets(circuitElements: AnyCircuitElement[], pcb: DsnPcb) {
         netMap.set(netName, new Set())
       }
       // Find all traces connected to this net
-      const connectedTraces = circuitElements.filter(
-        (e) =>
-          e.type === "source_trace" &&
-          e.connected_source_net_ids?.includes(element.source_net_id),
-      ) as SourceTrace[]
+      const connectedTraces =
+        sourceTracesByNetId.get(element.source_net_id) ?? []
 
       // Add connected ports to the net
       for (const trace of connectedTraces) {
