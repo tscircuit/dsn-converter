@@ -6,6 +6,7 @@ import { pairs } from "lib/utils/pairs"
 import type { DsnPcb } from "../types"
 import { convertDsnPcbComponentsToSourceComponentsAndPorts } from "./dsn-component-converters/convert-dsn-pcb-components-to-source-components-and-ports"
 import { convertNetsToSourceNetsAndTraces } from "./dsn-component-converters/convert-nets-to-source-nets-and-traces"
+import { convertPadstacksToPlatedHoles } from "./dsn-component-converters/convert-padstacks-to-plated-holes"
 import { convertPadstacksToSmtPads } from "./dsn-component-converters/convert-padstacks-to-smtpads"
 import { convertWiresToPcbTraces } from "./dsn-component-converters/convert-wires-to-traces"
 
@@ -50,7 +51,8 @@ export function convertDsnPcbToCircuitJson(
 
   elements.push(board)
 
-  // Convert padstacks to SMT pads using the transformation matrix
+  // Convert padstacks to plated holes and SMT pads using the transformation matrix
+  elements.push(...convertPadstacksToPlatedHoles(dsnPcb, transformDsnUnitToMm))
   elements.push(...convertPadstacksToSmtPads(dsnPcb, transformDsnUnitToMm))
 
   // Convert wires to PCB traces using the transformation matrix
